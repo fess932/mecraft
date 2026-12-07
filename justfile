@@ -23,6 +23,10 @@ run token="": build
 # иконки + сборка с нуля
 all: icons build
 
+# обновить GTNH в Prism до последней версии: just update [--beta]
+update *args:
+    go run ./cmd/gtnhupdate {{args}}
+
 # go vet и проверка форматирования
 check:
     go vet ./...
