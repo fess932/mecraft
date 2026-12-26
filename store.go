@@ -466,6 +466,26 @@ func (q ItemQuery) page(list []Item) ([]Item, int) {
 	return list, total
 }
 
+// onlyCraftable finds the craftable item with the given id, if there is
+// exactly one.
+func (s *Store) onlyCraftable(name string, damage int) (Item, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var found *Item
+	for _, it := range s.items {
+		if it.Craftable && it.Name == name && it.Damage == damage {
+			if found != nil {
+				return Item{}, false
+			}
+			found = it
+		}
+	}
+	if found == nil {
+		return Item{}, false
+	}
+	return *found, true
+}
+
 // FindItem finds an item or, for a fluid key, a fluid.
 func (s *Store) FindItem(key string) (Item, bool) {
 	s.mu.RLock()

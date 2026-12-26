@@ -316,3 +316,47 @@ func TestCraftingInFindsItemsInProgress(t *testing.T) {
 		t.Fatalf("doing %q", d)
 	}
 }
+
+func TestRulesFollowRenamedItems(t *testing.T) {
+	store := NewStore()
+	store.BeginItems()
+	store.AddItems([]Item{
+		{Name: "gt:dust", Damage: 85, Label: "Платиновая пыль", Size: 3, Craftable: true},
+		{Name: "m:bag", Label: "Красная сумка", Craftable: true},
+		{Name: "m:bag", Label: "Синяя сумка", Craftable: true},
+		{Name: "gt:ingot", Damage: 28, Label: "Титановый слиток", Craftable: true},
+		{Name: "gt:ore", Label: "Руда", Size: 5},
+	})
+	store.EndItems()
+	path := filepath.Join(t.TempDir(), "mecraft.json")
+	rules := NewRules(path, defaultConfig())
+	put := func(name string, damage int, label string, target int64) string {
+		it := Item{Name: name, Damage: damage, Label: label}
+		if err := rules.Put(Rule{Key: it.Key(), Name: name, Damage: damage, Label: label, Target: target, Batch: 7, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+		return it.Key()
+	}
+	dust := put("gt:dust", 85, "[Пыль] Платина", 5000)
+	bag := put("m:bag", 0, "Старая сумка", 1)         // two variants: unclear which
+	ore := put("gt:ore", 0, "Старая руда", 1)         // not craftable
+	ingot := put("gt:ingot", 28, "[Слиток] Титан", 1) // a new rule exists already
+	put("gt:ingot", 28, "Титановый слиток", 9)
+
+	rules.Relabel(store)
+	if _, ok := rules.Get(dust); ok {
+		t.Error("the old key is still there")
+	}
+	r, ok := rules.Get("gt:dust|85|Платиновая пыль")
+	if !ok || r.Label != "Платиновая пыль" || r.Target != 5000 || r.Batch != 7 || !r.Enabled {
+		t.Errorf("moved rule: %+v %v", r, ok)
+	}
+	for _, k := range []string{bag, ore, ingot} {
+		if _, ok := rules.Get(k); !ok {
+			t.Errorf("rule %q was moved", k)
+		}
+	}
+	if r, _ := rules.Get("gt:ingot|28|Титановый слиток"); r.Target != 9 {
+		t.Errorf("the new rule was overwritten: %+v", r)
+	}
+}

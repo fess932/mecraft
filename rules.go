@@ -294,6 +294,47 @@ func (rs *Rules) Views(store *Store) []RuleView {
 	return out
 }
 
+// Relabel moves rules to the new names of their items. A key holds the
+// label, which changes with the game's language and translation; the rule
+// would then watch an item that is no longer there. The new name is taken
+// only when the old key is gone and exactly one craftable item has the same
+// id: with several NBT variants there is no telling which one was meant.
+// A rule already set for the new name wins, the old one stays as it is.
+// Resources of drain rules are not craftable as a rule and are left alone.
+func (rs *Rules) Relabel(store *Store) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	var stale []string
+	for key, r := range rs.rules {
+		if _, ok := store.FindItem(key); !ok && !r.Fluid {
+			stale = append(stale, key)
+		}
+	}
+	changed := false
+	for _, key := range stale {
+		r := rs.rules[key]
+		it, ok := store.onlyCraftable(r.Name, r.Damage)
+		if !ok {
+			continue
+		}
+		if _, taken := rs.rules[it.Key()]; taken {
+			continue
+		}
+		log.Printf("rules: %q is now %q", r.Label, it.Label)
+		moved := *r
+		moved.Key, moved.Label = it.Key(), it.Label
+		delete(rs.rules, key)
+		delete(rs.state, key)
+		rs.rules[moved.Key] = &moved
+		changed = true
+	}
+	if changed {
+		if err := rs.save(); err != nil {
+			log.Printf("rules: save: %v", err)
+		}
+	}
+}
+
 // crafter places crafting orders; *Hub in the app, a fake in tests.
 type crafter interface {
 	Craft(it Item, amount int64, auto bool) (*Job, error)
@@ -342,6 +383,7 @@ func (m *Maintainer) Tick(now time.Time) {
 		m.noteAll("ждёт подключения OC")
 		return
 	}
+	m.rules.Relabel(m.store)
 
 	var orders []order
 	m.rules.mu.Lock()
