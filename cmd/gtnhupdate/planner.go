@@ -79,8 +79,10 @@ func newPlanner(inst *instance, old, nw *pack) *planner {
 	}
 }
 
-// out returns the new instance's path of a .minecraft-relative file.
-func (p *planner) out(rel string) string { return p.nw.mc + "/" + rel }
+// out returns the new instance's path of a .minecraft-relative file, in the
+// new pack's spelling: a player's file replaces the pack's item, never sits
+// beside it under a name that differs only in case.
+func (p *planner) out(rel string) string { return p.nw.spell(p.nw.mc + "/" + rel) }
 
 func (p *planner) build(newName string) error {
 	for rel, f := range p.nw.files {
@@ -302,9 +304,9 @@ func (p *planner) mods() error {
 		}
 		rel := p.rel(fp)
 		r := strings.TrimPrefix(rel, "mods/")
-		userHas[r] = true
+		userHas[foldPath(r)] = true
 		if orig, ok := strings.CutSuffix(r, ".disabled"); ok && p.old.has("mods/"+orig) {
-			userHas[orig] = true
+			userHas[foldPath(orig)] = true
 			target := ""
 			if p.nw.has("mods/" + orig) {
 				target = orig
@@ -339,7 +341,7 @@ func (p *planner) mods() error {
 	if p.old != nil {
 		for rel := range p.old.files {
 			r, ok := strings.CutPrefix(rel, p.old.mc+"/mods/")
-			if !ok || userHas[r] {
+			if !ok || userHas[foldPath(r)] {
 				continue
 			}
 			p.modNotes = append(p.modNotes, "вы удаляли "+r+" — в новой версии он снова на месте")
@@ -504,7 +506,7 @@ func (p *planner) report() string {
 // execute writes the new instance into dest+".partial" and renames it into
 // place, so a failed run never leaves a half-made instance in Prism.
 func (p *planner) execute(dest string) error {
-	tmp := dest + ".partial"
+	tmp := dest + partialSuffix
 	if err := os.RemoveAll(tmp); err != nil {
 		return err
 	}

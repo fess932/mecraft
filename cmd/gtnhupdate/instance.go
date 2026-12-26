@@ -24,7 +24,39 @@ import (
 type pack struct {
 	zr    *zip.ReadCloser
 	files map[string]*zip.File
-	mc    string // ".minecraft" or "minecraft"
+	names map[string]string // foldPath of a path -> its spelling in files
+	mc    string            // ".minecraft" or "minecraft"
+}
+
+// foldCase: the file system takes a/B and a/b for one file. Packs do change
+// the case of paths between versions, and even ship both spellings at once.
+var foldCase = runtime.GOOS == "windows" || runtime.GOOS == "darwin"
+
+func foldPath(p string) string {
+	if foldCase {
+		return strings.ToLower(p)
+	}
+	return p
+}
+
+// add registers a file; of several with one path the last stays, as when
+// the zip is unpacked.
+func (p *pack) add(rel string, f *zip.File) {
+	k := foldPath(rel)
+	if prev, dup := p.names[k]; dup {
+		delete(p.files, prev)
+	}
+	p.names[k] = rel
+	p.files[rel] = f
+}
+
+// spell returns a path the way the pack spells it, or unchanged if the pack
+// has no such file.
+func (p *pack) spell(rel string) string {
+	if s, ok := p.names[foldPath(rel)]; ok {
+		return s
+	}
+	return rel
 }
 
 func openPack(p string) (*pack, error) {
@@ -45,15 +77,13 @@ func openPack(p string) (*pack, error) {
 		zr.Close()
 		return nil, fmt.Errorf("%s: это не сборка для Prism/MultiMC (нет mmc-pack.json)", p)
 	}
-	pk := &pack{zr: zr, files: map[string]*zip.File{}, mc: ".minecraft"}
+	pk := &pack{zr: zr, files: map[string]*zip.File{}, names: map[string]string{}, mc: ".minecraft"}
 	for _, f := range zr.File {
 		if !strings.HasPrefix(f.Name, root) || strings.HasSuffix(f.Name, "/") {
 			continue
 		}
 		rel := f.Name[len(root):]
-		if _, dup := pk.files[rel]; !dup {
-			pk.files[rel] = f
-		}
+		pk.add(rel, f)
 		if strings.HasPrefix(rel, "minecraft/") {
 			pk.mc = "minecraft"
 		}
@@ -65,7 +95,7 @@ func (p *pack) read(rel string) []byte {
 	if p == nil {
 		return nil
 	}
-	f, ok := p.files[rel]
+	f, ok := p.files[p.spell(rel)]
 	if !ok {
 		return nil
 	}
@@ -84,7 +114,7 @@ func (p *pack) same(rel string, data []byte) bool {
 	if p == nil {
 		return false
 	}
-	f, ok := p.files[p.mc+"/"+rel]
+	f, ok := p.files[p.spell(p.mc+"/"+rel)]
 	return ok && f.UncompressedSize64 == uint64(len(data)) && f.CRC32 == crc32.ChecksumIEEE(data)
 }
 
@@ -93,7 +123,7 @@ func (p *pack) has(rel string) bool {
 	if p == nil {
 		return false
 	}
-	_, ok := p.files[p.mc+"/"+rel]
+	_, ok := p.files[p.spell(p.mc+"/"+rel)]
 	return ok
 }
 
@@ -202,6 +232,10 @@ func loadInstance(dir string) (*instance, bool) {
 	return in, true
 }
 
+// partialSuffix marks the folder of an update that has not finished; it looks
+// like an instance of the new version but must never be taken for one.
+const partialSuffix = ".partial"
+
 // findInstance picks the GTNH instance to update: the newest version, then
 // the most recently played.
 func findInstance() (*instance, []*instance, error) {
@@ -212,7 +246,7 @@ func findInstance() (*instance, []*instance, error) {
 	}
 	var all []*instance
 	for _, e := range ents {
-		if !e.IsDir() {
+		if !e.IsDir() || strings.HasSuffix(e.Name(), partialSuffix) {
 			continue
 		}
 		in, ok := loadInstance(filepath.Join(dir, e.Name()))
