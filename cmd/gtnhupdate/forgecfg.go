@@ -16,6 +16,9 @@ import (
 //	     >
 //	    sub { ... }
 //	}
+//
+// OpenComputers.cfg is HOCON, close enough to parse the same way, but its
+// lists are arrays: key=[] or key=[, one item per line and a closing ].
 var (
 	reCfgCat     = regexp.MustCompile(`^\s*("[^"]*"|[^\s"=<>{}#][^"=<>{}#]*?)\s*\{\s*$`)
 	reCfgClose   = regexp.MustCompile(`^\s*\}\s*$`)
@@ -27,6 +30,7 @@ var (
 type cfgEntry struct {
 	path       string // category path + "/" + key
 	list       bool
+	array      bool     // a HOCON array; items are its elements
 	value      string   // single value, trimmed
 	items      []string // list items, trimmed
 	prefix     string   // the line up to the value, for single values
@@ -39,7 +43,68 @@ func (e *cfgEntry) repr() string {
 	if e.list {
 		return strings.Join(e.items, "\n")
 	}
+	if e.array {
+		return "[" + strings.Join(e.items, ", ") + "]"
+	}
 	return e.value
+}
+
+// parseArray reads the HOCON array whose text starts with first and goes on
+// in the lines after it. more is how many of those lines it takes; ok is
+// false when it is not an array or never closes.
+func parseArray(first string, after []string) (items []string, more int, ok bool) {
+	if !strings.HasPrefix(first, "[") {
+		return nil, 0, false
+	}
+	var item strings.Builder
+	flush := func() {
+		if it := strings.TrimSpace(item.String()); it != "" {
+			items = append(items, it)
+		}
+		item.Reset()
+	}
+	depth := 0
+	for line := first; ; more++ {
+		quoted := false
+	scan:
+		for i := 0; i < len(line); i++ {
+			c := line[i]
+			switch {
+			case quoted:
+				if c == '\\' && i+1 < len(line) {
+					item.WriteByte(c)
+					i++
+					c = line[i]
+				} else if c == '"' {
+					quoted = false
+				}
+			case c == '"':
+				quoted = true
+			case c == '#':
+				break scan
+			case c == '[' || c == '{':
+				if depth++; depth == 1 {
+					continue
+				}
+			case c == ']' || c == '}':
+				if depth--; depth == 0 {
+					flush()
+					return items, more, strings.TrimSpace(line[i+1:]) == ""
+				}
+			case c == ',' && depth == 1:
+				flush()
+				continue
+			}
+			item.WriteByte(c)
+		}
+		if depth == 1 {
+			flush() // a line break separates items like a comma
+		}
+		if more == len(after) {
+			return nil, 0, false
+		}
+		line = after[more]
+	}
 }
 
 type cfgFile struct {
@@ -119,6 +184,13 @@ func parseForgeCfg(text string) (*cfgFile, bool) {
 				if d := reCfgDefault.FindStringSubmatch(comments[k]); d != nil {
 					e.dflt, e.hasDefault = strings.TrimSpace(d[1]), true
 					break
+				}
+			}
+			if m[2] == "" {
+				if items, more, ok := parseArray(e.value, f.lines[i+1:]); ok {
+					e.array, e.items = true, items
+					e.end = i + more
+					i = e.end
 				}
 			}
 		}
@@ -205,6 +277,10 @@ func mergeForgeCfg(base, user, nw *cfgFile, eol string, preferPack bool) (string
 			res.conflicts = append(res.conflicts, describe(p, baseVal, u.repr(), n.repr(), "оставлено ваше значение"))
 		} else {
 			res.applied = append(res.applied, describe(p, baseVal, u.repr(), "", ""))
+		}
+		if n.array || u.array {
+			edits = append(edits, edit{n.start, n.end + 1, user.lines[u.start : u.end+1]})
+			continue
 		}
 		if !n.list {
 			edits = append(edits, edit{n.start, n.start + 1, []string{n.prefix + u.value}})

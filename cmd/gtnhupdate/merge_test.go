@@ -99,6 +99,47 @@ func TestCRLF(t *testing.T) {
 	}
 }
 
+const hoconBase = `opencomputers {
+  internet {
+    blacklist=[]
+    enableTcp=true
+    # Rules
+    filteringRules=[
+      "deny ip:192.168.0.0/16",
+      removeme,
+      "allow default"
+    ]
+    sizes=[1, 2]
+  }
+}
+`
+
+func TestHOCONArrayMerge(t *testing.T) {
+	user := strings.Replace(hoconBase, "      \"deny ip:192.168.0.0/16\",\n      removeme,\n", "      \"allow ip:192.168.0.0/16\", # ] home\n", 1)
+	user = strings.Replace(user, "blacklist=[]", "blacklist=[\n      \"a,]b\"\n    ]", 1)
+	nw := strings.Replace(hoconBase, "enableTcp=true", "enableTcp=false", 1)
+	want := strings.Replace(user, "enableTcp=true", "enableTcp=false", 1)
+	out, res := mergeCfg(t, hoconBase, user, nw)
+	if out != want || len(res.applied) != 2 || len(res.conflicts) != 0 {
+		t.Errorf("applied %q conflicts %q\n%s", res.applied, res.conflicts, out)
+	}
+
+	// The pack changed the same list: the player's stays, as a conflict.
+	nw = strings.Replace(hoconBase, "removeme,", "\"deny bogon\",", 1)
+	out, res = mergeCfg(t, hoconBase, user, nw)
+	if out != user || len(res.conflicts) != 1 {
+		t.Errorf("conflicts %q\n%s", res.conflicts, out)
+	}
+}
+
+func TestHOCONArrayLayoutIsNoChange(t *testing.T) {
+	user := strings.Replace(hoconBase, "sizes=[1, 2]", "sizes=[\n      1,\n      2\n    ]", 1)
+	nw := strings.Replace(hoconBase, "removeme,", "\"deny bogon\",", 1)
+	if out, res := mergeCfg(t, hoconBase, user, nw); res.changed {
+		t.Errorf("expected the pack's file, got\n%s", out)
+	}
+}
+
 func TestKVMerge(t *testing.T) {
 	base := "a=1\nb=2\n"
 	user := "a=5\nb=2\nc=3\n"
