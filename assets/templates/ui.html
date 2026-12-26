@@ -181,6 +181,26 @@
     }
   });
 
+  // The statistics refresh every few seconds: keep their lists scrolled.
+  (function () {
+    var boxes = '#main .flows, #main .table-wrap';
+    var saved = [];
+    document.body.addEventListener('htmx:beforeSwap', function (e) {
+      if (e.detail.target.id !== 'main') return;
+      saved = Array.from(document.querySelectorAll(boxes), function (b) {
+        return [b.className, b.scrollTop, b.scrollLeft];
+      });
+    });
+    document.body.addEventListener('htmx:afterSwap', function (e) {
+      if (e.detail.target.id !== 'main') return;
+      document.querySelectorAll(boxes).forEach(function (b, i) {
+        if (!saved[i] || saved[i][0] !== b.className) return;
+        b.scrollTop = saved[i][1];
+        b.scrollLeft = saved[i][2];
+      });
+    });
+  })();
+
   // Minecraft-style tooltip for slots: title, then grey lines, mod in blue.
   (function () {
     var tip = document.getElementById('tip');
@@ -259,7 +279,7 @@
 
 {{define "pick"}}
 {{range .Items}}<button type="button" class="pick" data-key="{{.Key}}" data-label="{{.Label}}" onclick="pickSource(this)">
-  <span class="slot mini"><img src="{{icon .Label}}" width="32" height="32" loading="lazy" alt=""></span>
+  <span class="slot mini"><img src="{{icon .Name .Damage .Label}}" width="32" height="32" loading="lazy" alt=""></span>
   <span class="name">{{.Label}}</span><span class="stat">{{short .Size}} {{.Unit}}</span>
 </button>{{else}}{{if .Searched}}<p class="hint">В сети такого нет.</p>{{end}}{{end}}
 {{end}}
@@ -275,7 +295,7 @@
           data-title="{{.Label}}" data-mod="{{mod .Name}}"
           data-lines="{{group .Size}} {{.Unit}}{{if .Craftable}}&#10;Можно скрафтить{{end}}{{with $lv}}{{if .Drain}}&#10;Перерабатывает {{.SourceLabel}}: {{group .Have}}, порог {{group .Target}}{{if .Cap}}&#10;Лимит: {{group .Stock}} / {{group .Cap}}{{end}}{{else}}&#10;Уровень: {{group .Have}} / {{group .Target}}{{end}}{{if not .Enabled}}, выключено{{end}}&#10;{{.Note}}{{end}}&#10;{{.Name}}{{if not .Fluid}}:{{.Damage}}{{end}}"
           aria-label="{{.Label}}, {{group .Size}} {{.Unit}}">
-    <img src="{{icon .Label}}" width="32" height="32" loading="lazy" alt="">
+    <img src="{{icon .Name .Damage .Label}}" width="32" height="32" loading="lazy" alt="">
     {{if and (eq .Size 0) .Craftable}}<span class="cnt craft">Craft</span>{{else}}<span class="cnt">{{short .Size}}</span>{{end}}
     {{with $lv}}{{if .Drain}}<span class="lvl drain{{if not .Enabled}} off{{else if .Busy}} busy{{end}}" aria-hidden="true"><span style="width: 100%"></span></span>{{else}}<span class="lvl{{if not .Enabled}} off{{else if lt .Have .Target}} low{{end}}" aria-hidden="true"><span style="width: {{pct (float .Have) (float .Target) | cap100}}%"></span></span>{{end}}{{end}}
   </button>
@@ -313,7 +333,7 @@
 <ul class="rows">
 {{range .Jobs}}
   <li class="row">
-    <span class="slot mini"><img src="{{icon .Label}}" width="32" height="32" loading="lazy" alt=""></span>
+    <span class="slot mini"><img src="{{icon .Name .Damage .Label}}" width="32" height="32" loading="lazy" alt=""></span>
     <span class="name">{{.Label}} <span class="qty">× {{group .Amount}}{{if .Fluid}} л{{end}}</span></span>
     <span class="state st-{{.State}}">{{state .State}}</span>
     {{if .Reason}}<span class="stat reason">{{.Reason}}</span>{{end}}
@@ -328,7 +348,7 @@
 <div class="window">
 {{if .Item}}
   <header class="whead">
-    <span class="slot"><img src="{{icon .Item.Label}}" width="32" height="32" alt=""></span>
+    <span class="slot"><img src="{{icon .Item.Name .Item.Damage .Item.Label}}" width="32" height="32" alt=""></span>
     <div>
       <h2>{{.Item.Label}}</h2>
       <p class="sub">В сети {{group .Item.Size}} {{.Item.Unit}} <span class="mod">{{mod .Item.Name}}</span></p>
@@ -365,7 +385,7 @@
       <label class="toggle"><input type="radio" name="mode" value="" {{if not $drain}}checked{{end}}><span>Держать уровень</span></label>
       <label class="toggle"><input type="radio" name="mode" value="drain" {{if $drain}}checked{{end}}><span>Перерабатывать ресурс</span></label>
     </div>
-    {{with .Level}}<p class="sub level{{if .Drain}} wrap{{end}}{{if and .Enabled (not .Drain) (lt .Have .Target)}} low{{end}}">{{if .Drain}}{{.SourceLabel}}: сейчас{{else}}Сейчас{{end}} {{if .InNet}}<span class="nw">{{group .Have}}</span>{{else}}нет в сети{{end}} {{if .Drain}}при пороге{{else}}из{{end}} <span class="nw">{{group .Target}}</span>{{if and .Drain .Cap}}, предмета <span class="nw">{{group .Stock}}</span> из <span class="nw">{{group .Cap}}</span>{{end}}{{if .Note}}: {{.Note}}{{end}}</p>{{end}}
+    {{with .Level}}<p class="sub level wrap{{if and .Enabled (not .Drain) (lt .Have .Target)}} low{{end}}">{{if .Drain}}{{.SourceLabel}}: сейчас{{else}}Сейчас{{end}} {{if .InNet}}<span class="nw">{{group .Have}}</span>{{else}}нет в сети{{end}} {{if .Drain}}при пороге{{else}}из{{end}} <span class="nw">{{group .Target}}</span>{{if and .Drain .Cap}}, предмета <span class="nw">{{group .Stock}}</span> из <span class="nw">{{group .Cap}}</span>{{end}}{{if .Note}}: {{.Note}}{{end}}</p>{{end}}
     <input type="hidden" name="key" value="{{.Item.Key}}">
     <div class="only-drain picker">
       <input type="hidden" name="source" value="{{with .Rule}}{{.Source}}{{end}}">
@@ -425,7 +445,7 @@
   {{range .Rows}}
     <tr data-title="{{.Label}}" data-mod="{{mod .Name}}"
         data-lines="Пришло: {{group .In}} {{.Unit}}&#10;Ушло: {{group .Out}} {{.Unit}}{{if .Fix}}&#10;Поправка при синхронизации: {{signed .Fix}} {{.Unit}}{{end}}&#10;{{.Name}}{{if not .Fluid}}:{{.Damage}}{{end}}">
-      <td class="item"><div><span class="slot mini"><img src="{{icon .Label}}" width="32" height="32" loading="lazy" alt=""></span><span class="name">{{.Label}}</span></div></td>
+      <td class="item"><div><span class="slot mini"><img src="{{icon .Name .Damage .Label}}" width="32" height="32" loading="lazy" alt=""></span><span class="name">{{.Label}}</span></div></td>
       <td class="in">{{if .In}}+{{group .In}}{{end}}</td>
       <td class="out">{{if .Out}}−{{group .Out}}{{end}}</td>
       <td class="net{{if gt .Net 0}} pos{{else if lt .Net 0}} neg{{end}}">{{signed .Net}} <span class="unit">{{.Unit}}</span></td>
@@ -447,7 +467,7 @@
   <svg class="chart" viewBox="0 0 {{.W}} {{.H}}" role="img" aria-label="{{.Aria}}">
     {{range .Grid}}<line class="grid" x1="{{$.X0}}" x2="{{printf "%.1f" (add $.X0 $.PW)}}" y1="{{printf "%.1f" .Pos}}" y2="{{printf "%.1f" .Pos}}"/>
     <text class="ylab" x="{{printf "%.1f" (add $.X0 -6.0)}}" y="{{printf "%.1f" (add .Pos 4.0)}}" text-anchor="end">{{.Label}}</text>{{end}}
-    {{range .XTicks}}<text class="xlab" x="{{printf "%.1f" .Pos}}" y="{{printf "%.1f" (add $.H -6.0)}}" text-anchor="{{.Anchor}}">{{.Label}}</text>{{end}}
+    {{range .XTicks}}<text class="xlab{{if .Minor}} minor{{end}}" x="{{printf "%.1f" .Pos}}" y="{{printf "%.1f" (add $.H -6.0)}}" text-anchor="{{.Anchor}}">{{.Label}}</text>{{end}}
     {{if gt .NoData 0.0}}<rect class="nodata" x="{{$.X0}}" y="{{$.Y0}}" width="{{printf "%.1f" .NoData}}" height="{{$.PH}}"/>
     {{if gt .NoData 90.0}}<text class="nodata-text" x="{{printf "%.1f" (add $.X0 (half .NoData))}}" y="{{printf "%.1f" (add $.Y0 (half $.PH))}}" text-anchor="middle">нет данных</text>{{end}}{{end}}
     {{range .Lines}}<polyline class="line" points="{{.Points}}" stroke="{{.Color}}"/>{{end}}
@@ -475,7 +495,7 @@
       <li class="flow">
         <button type="button" class="mark{{if .On}} on{{else if .Auto}} auto{{end}}" style="{{.Style}}" data-key="{{.Key}}"
                 onclick="toggleSel(this, {{$.Max}})" aria-pressed="{{.On}}" aria-label="На графике: {{.Label}}"></button>
-        <span class="slot mini" data-title="{{.Label}}" data-mod="{{mod .Name}}" data-lines="{{group .Amount}} {{.Unit}} за период&#10;{{.Rate}}&#10;{{.Name}}{{if not .Fluid}}:{{.Damage}}{{end}}"><img src="{{icon .Label}}" width="32" height="32" loading="lazy" alt=""></span>
+        <span class="slot mini" data-title="{{.Label}}" data-mod="{{mod .Name}}" data-lines="{{group .Amount}} {{.Unit}} за период&#10;{{.Rate}}&#10;{{.Name}}{{if not .Fluid}}:{{.Damage}}{{end}}"><img src="{{icon .Name .Damage .Label}}" width="32" height="32" loading="lazy" alt=""></span>
         <span class="fname"><span class="label">{{.Label}}</span><span class="fbar" aria-hidden="true"><span style="width: {{.Bar}}%"></span></span></span>
         <span class="famt">{{short .Amount}} <span class="unit">{{.Unit}}</span><span class="rate">{{.Rate}}</span></span>
       </li>

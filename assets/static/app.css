@@ -301,7 +301,7 @@ input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin
 
 /* ---- lists: jobs, CPUs ---------------------------------------- */
 
-.rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.rows { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .row {
   display: flex;
   flex-wrap: wrap;
@@ -311,7 +311,9 @@ input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin
   background: #b4b4b4;
   box-shadow: inset 1px 1px 0 #d9d9d9, inset -1px -1px 0 #8a8a8a;
 }
-.row .name { flex: 1 1 200px; min-width: 0; }
+/* CPU names and error texts come from the game and may have no spaces. */
+.row > * { min-width: 0; overflow-wrap: anywhere; }
+.row .name { flex: 1 1 200px; }
 .row .qty { color: var(--ink-soft); }
 .state { font-weight: 500; }
 .st-done { color: var(--ok); }
@@ -319,13 +321,15 @@ input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin
 .st-computing, .st-running, .st-sent { color: var(--warn); }
 .reason { color: var(--err); }
 .level { white-space: nowrap; }
-.level.wrap { white-space: normal; }
+.level.wrap { white-space: normal; margin-bottom: 8px; }
 .nw { white-space: nowrap; }
 .level.low { color: var(--warn); }
 .level.low .meter > span { background: #f0b232; }
 /* ---- craft window ------------------------------------------------------ */
 
 #craft:empty { display: none; }
+/* The page behind the window stays where it was. */
+html:has(#craft:not(:empty)) { overflow: hidden; }
 #craft {
   position: fixed;
   inset: 0;
@@ -339,6 +343,8 @@ input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin
   width: min(520px, 100%);
   max-height: calc(100vh - 32px);
   overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
   background: var(--stone);
   border: 2px solid var(--edge);
   box-shadow: var(--raised), 0 12px 0 rgba(0,0,0,.35);
@@ -362,7 +368,8 @@ input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin
 .amount .field.num { width: 100%; font-size: 22px; text-align: center; }
 .section > .btn.go { margin-top: 10px; width: 100%; padding: 8px; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.pair label { display: grid; gap: 4px; font-size: 14px; color: var(--ink); }
+.pair label, .picker, .search-label { min-width: 0; }
+.pair label { display: grid; align-content: end; gap: 4px; font-size: 14px; color: var(--ink); }
 .pair .field.num { width: 100%; }
 .pair + .pair { margin-top: 8px; }
 .line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
@@ -396,7 +403,8 @@ input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin
 #tip {
   position: fixed;
   z-index: 20;
-  max-width: 340px;
+  max-width: min(340px, calc(100vw - 8px));
+  overflow-wrap: anywhere;
   padding: 5px 8px 6px;
   background: var(--tip);
   border: 2px solid transparent;
@@ -416,6 +424,16 @@ input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin
   .frame { padding: 10px; }
   .pair { grid-template-columns: 1fr; }
   #q { flex-basis: 100%; }
+  .tabs span { padding-left: 9px; padding-right: 9px; }
+  .tabs .sync { padding: 5px 8px; }
+  .line .grow { display: none; }
+  .line .toggle { flex-basis: 100%; }
+  .line .btn { flex: 1; }
+}
+
+/* Tabs and the sync button take two rows rather than hide past the edge. */
+@media (max-width: 800px) {
+  .tabs { flex-wrap: wrap; overflow: visible; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -481,6 +499,11 @@ input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin
 .chart .nodata-text { fill: #6f6f6f; font-size: 12px; }
 .chart .col:hover { fill-opacity: .07; }
 .unit-note { position: absolute; top: 4px; right: 8px; color: #8f8f8f; font-size: 11px; pointer-events: none; }
+/* The drawing shrinks with the page, its labels should not. */
+@media (max-width: 560px) {
+  .chart .ylab, .chart .xlab, .chart .nodata-text { font-size: 16px; }
+  .chart .xlab.minor { display: none; }
+}
 .side .hint { margin: 6px 0; font-size: 13px; color: var(--ink-soft); }
 .link { background: none; border: 0; padding: 0; color: #4b3bb0; text-decoration: underline; cursor: pointer; font-size: inherit; }
 
@@ -514,7 +537,7 @@ input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin
 .mark.auto { box-shadow: inset 0 0 0 2px var(--c); }
 .mark:hover { outline: 2px solid var(--fluix); outline-offset: 1px; }
 .fname { min-width: 0; display: grid; gap: 3px; }
-.fname .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fname .label { overflow-wrap: anywhere; line-height: 1.25; }
 .fbar { display: block; height: 4px; background: #8f8f8f; }
 .fbar > span { display: block; height: 100%; }
 .side.in .fbar > span { background: var(--ok); }

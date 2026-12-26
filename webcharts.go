@@ -95,6 +95,7 @@ type Tick struct {
 	Pos    float64
 	Label  string
 	Anchor string
+	Minor  bool // left out on narrow screens
 }
 
 // SideRow is one item in the list under a chart.
@@ -319,7 +320,7 @@ func buildChart(lines []chartLine, p statPeriod, to time.Time, n int, known time
 		return c.X0 + float64(t.Sub(from))/float64(to.Sub(from))*c.PW
 	}
 	for t := to; !t.Before(from); t = t.Add(-p.Tick) {
-		tk := Tick{Pos: xAt(t), Label: "−" + spanText(to.Sub(t)), Anchor: "middle"}
+		tk := Tick{Pos: xAt(t), Label: "−" + spanText(to.Sub(t)), Anchor: "middle", Minor: len(c.XTicks)%2 == 1}
 		if t.Equal(to) {
 			tk.Label, tk.Anchor = "сейчас", "end"
 		} else if t.Sub(from) < p.Tick/2 {

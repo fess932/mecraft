@@ -31,8 +31,10 @@ const pageStep = 300
 func NewWeb(store *Store, hub *Hub, icons *Icons, rules *Rules, templates fs.FS, version string) (*Web, error) {
 	w := &Web{store: store, hub: hub, icons: icons, rules: rules}
 	funcs := template.FuncMap{
-		"ver":   func() string { return version },
-		"icon":  func(label string) string { return icons.URL(label) + "?v=" + version },
+		"ver": func() string { return version },
+		"icon": func(name string, damage int, label string) string {
+			return icons.ItemURL(name, damage, label) + "?v=" + version
+		},
 		"short": short,
 		"group": group,
 		"ago":   ago,
@@ -404,22 +406,17 @@ func itemQuery(it Item) string {
 
 // short formats big counts as 12.3K / 4.56M / 7.8G.
 func short(n int64) string {
-	a := n
-	if a < 0 {
-		a = -a
-	}
-	switch {
-	case a < 10_000:
+	if n > -10_000 && n < 10_000 {
 		return strconv.FormatInt(n, 10)
-	case a < 1_000_000:
-		return trim(float64(n)/1e3) + "K"
-	case a < 1_000_000_000:
-		return trim(float64(n)/1e6) + "M"
-	case a < 1_000_000_000_000:
-		return trim(float64(n)/1e9) + "G"
-	default:
-		return trim(float64(n)/1e12) + "T"
 	}
+	f := float64(n) / 1e3
+	units := "KMGT"
+	// 999.5 and up would round to 1000: that is 1 of the next unit.
+	for math.Abs(f) >= 999.5 && len(units) > 1 {
+		f /= 1e3
+		units = units[1:]
+	}
+	return trim(f) + units[:1]
 }
 
 func trim(f float64) string {
