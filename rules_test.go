@@ -23,6 +23,14 @@ func (f *fakeCrafter) Craft(it Item, amount int64, auto bool) (*Job, error) {
 	return j, nil
 }
 
+// connect makes the store look connected for a while, with all CPUs free.
+func connect(s *Store) {
+	s.now = func() time.Time { return time.Now().Add(-connectQuiet) }
+	s.SetConnected(true, "test")
+	s.now = time.Now
+	s.SetCPUs(nil)
+}
+
 func TestRetryDelay(t *testing.T) {
 	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, time.Minute, time.Minute}
 	for i, w := range want {
@@ -34,7 +42,7 @@ func TestRetryDelay(t *testing.T) {
 
 func TestMaintainerReordersAndBacksOff(t *testing.T) {
 	store := NewStore()
-	store.SetConnected(true, "test")
+	connect(store)
 	plate := Item{Name: "gt:plate", Damage: 7, Label: "Пластина", Size: 0, Craftable: true}
 	store.BeginItems()
 	store.AddItems([]Item{plate})
@@ -114,7 +122,7 @@ func TestMaintainerReordersAndBacksOff(t *testing.T) {
 
 func TestMaintainerBacksOffWhenSendFails(t *testing.T) {
 	store := NewStore()
-	store.SetConnected(true, "test")
+	connect(store)
 	plate := Item{Name: "gt:plate", Damage: 7, Label: "Пластина", Craftable: true}
 	store.BeginItems()
 	store.AddItems([]Item{plate})
@@ -145,7 +153,7 @@ func TestJobEventsWakeTheMaintainer(t *testing.T) {
 
 func TestMaintainerDrainsResource(t *testing.T) {
 	store := NewStore()
-	store.SetConnected(true, "test")
+	connect(store)
 	sodium := Item{Name: "gt:dust", Damage: 17, Label: "Натрий", Craftable: true}
 	naoh := Item{Name: "gt:dust", Damage: 685, Label: "Гидроксид натрия", Size: 10_100}
 	store.BeginItems()
@@ -222,7 +230,7 @@ func TestDrainRuleValidation(t *testing.T) {
 
 func TestMaintainerDrainStopsAtItemCap(t *testing.T) {
 	store := NewStore()
-	store.SetConnected(true, "test")
+	connect(store)
 	sodium := Item{Name: "gt:dust", Damage: 17, Label: "Натрий", Size: 100, Craftable: true}
 	naoh := Item{Name: "gt:dust", Damage: 685, Label: "Гидроксид натрия", Size: 50_000}
 	store.BeginItems()
@@ -265,7 +273,7 @@ func TestMaintainerDrainStopsAtItemCap(t *testing.T) {
 
 func TestMaintainerWaitsForCraftInCPU(t *testing.T) {
 	store := NewStore()
-	store.SetConnected(true, "test")
+	connect(store)
 	plat := Item{Name: "gt:ingot", Damage: 85, Label: "Платиновый слиток", Craftable: true}
 	store.BeginItems()
 	store.AddItems([]Item{plat})
@@ -300,20 +308,6 @@ func TestMaintainerWaitsForCraftInCPU(t *testing.T) {
 	m.Tick(now)
 	if len(fc.orders) != 2 {
 		t.Fatalf("%d orders, want the next one at once (note %q)", len(fc.orders), note())
-	}
-}
-
-func TestCraftingInFindsItemsInProgress(t *testing.T) {
-	store := NewStore()
-	store.SetCPUs([]CPU{{Busy: true, Parts: []string{"a|0|A", "b|0|B"}, PartLabels: []string{"A", "B"}}})
-	if cpu, _, ok := store.CraftingIn("b|0|B"); !ok || cpu != "процессор 0" {
-		t.Fatalf("got %q %v, want the item in progress to count", cpu, ok)
-	}
-	if _, _, ok := store.CraftingIn("c|0|C"); ok {
-		t.Fatal("an item not in progress counts")
-	}
-	if d := store.CPUs()[0].Doing(); d != "в работе: A, B" {
-		t.Fatalf("doing %q", d)
 	}
 }
 

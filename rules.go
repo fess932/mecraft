@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -71,41 +73,13 @@ func (r Rule) Item() Item {
 	return Item{Name: r.Name, Damage: r.Damage, Label: r.Label, Craftable: true, Fluid: r.Fluid}
 }
 
-// ruleState is runtime only: the order in flight and when to try again.
+// ruleState is runtime only: what the last decision was and what the next
+// one has to remember.
 type ruleState struct {
-	JobID   int64
-	NextTry time.Time
-	Fails   int       // failed orders in a row, drives the retry delay
-	Base    int64     // stock when the order was placed
-	Settled time.Time // when the last order finished or failed
-	Note    string
-	Ordered time.Time
-}
-
-// Retry delays after a failed order: 5s, doubling up to a minute.
-const (
-	retryMin = 5 * time.Second
-	retryMax = time.Minute
-	// arrivalWait is how long a finished order may wait for its items to
-	// show up in the stock before the next one is placed anyway.
-	arrivalWait = time.Second
-)
-
-// retryDelay is the wait after the given number of failures in a row.
-func retryDelay(fails int) time.Duration {
-	d := retryMin
-	for i := 1; i < fails && d < retryMax; i++ {
-		d *= 2
-	}
-	return min(d, retryMax)
-}
-
-// waitText shows a retry delay as "20 с" or "1 мин".
-func waitText(d time.Duration) string {
-	if d >= time.Minute && d%time.Minute == 0 {
-		return fmt.Sprintf("%d мин", d/time.Minute)
-	}
-	return fmt.Sprintf("%d с", d/time.Second)
+	Memory
+	Why    Why
+	Note   string
+	logged Why // last reason written to the log
 }
 
 // RuleView is a rule with its live state, for the UI.
@@ -168,6 +142,30 @@ func (rs *Rules) Get(key string) (Rule, bool) {
 		return Rule{}, false
 	}
 	return *r, true
+}
+
+// keys lists the rules in a fixed order.
+func (rs *Rules) keys() []string {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return slices.Sorted(maps.Keys(rs.rules))
+}
+
+// update runs fn on a rule and its state under the lock. It does nothing if
+// the rule is gone.
+func (rs *Rules) update(key string, fn func(Rule, *ruleState)) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	r, ok := rs.rules[key]
+	if !ok {
+		return
+	}
+	s := rs.state[key]
+	if s == nil {
+		s = &ruleState{}
+		rs.state[key] = s
+	}
+	fn(*r, s)
 }
 
 // Levels returns the live state of every rule by key.
@@ -332,176 +330,5 @@ func (rs *Rules) Relabel(store *Store) {
 		if err := rs.save(); err != nil {
 			log.Printf("rules: save: %v", err)
 		}
-	}
-}
-
-// crafter places crafting orders; *Hub in the app, a fake in tests.
-type crafter interface {
-	Craft(it Item, amount int64, auto bool) (*Job, error)
-}
-
-// Maintainer orders crafts so that every enabled rule stays at its level.
-// A finished order is followed by the next one at once while the level is
-// not reached; a failed one is retried after retryDelay.
-type Maintainer struct {
-	store    *Store
-	hub      crafter
-	rules    *Rules
-	interval time.Duration
-}
-
-func NewMaintainer(store *Store, hub crafter, rules *Rules, interval time.Duration) *Maintainer {
-	return &Maintainer{store: store, hub: hub, rules: rules, interval: interval}
-}
-
-// Run checks the levels every interval and right after any job changes
-// state. OC sends stock changes before the job state, so the stock is
-// already up to date when a finished order is seen.
-func (m *Maintainer) Run() {
-	t := time.NewTicker(m.interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-t.C:
-		case <-m.store.JobEvents():
-		}
-		m.Tick(time.Now())
-	}
-}
-
-type order struct {
-	key    string
-	item   Item
-	base   int64 // stock of the item when ordering
-	amount int64
-}
-
-// Tick checks every rule once and places the orders that are due.
-func (m *Maintainer) Tick(now time.Time) {
-	st := m.store.Status()
-	if !st.Connected || st.LastSync.IsZero() {
-		m.noteAll("ждёт подключения OC")
-		return
-	}
-	m.rules.Relabel(m.store)
-
-	var orders []order
-	m.rules.mu.Lock()
-	for key, r := range m.rules.rules {
-		s := m.rules.state[key]
-		if s == nil {
-			s = &ruleState{}
-			m.rules.state[key] = s
-		}
-		if !r.Enabled {
-			s.Note = "выключено"
-			continue
-		}
-
-		// Follow the order in flight, if any.
-		if s.JobID != 0 {
-			job, ok := m.store.Job(s.JobID)
-			switch {
-			case ok && (job.State == "sent" || job.State == "computing" || job.State == "running"):
-				s.Note = fmt.Sprintf("заказ #%d: %s", job.ID, stateText(job.State))
-				continue
-			case ok && job.State == "done":
-				s.NextTry = time.Time{}
-				s.Fails = 0
-				s.Note = fmt.Sprintf("заказ #%d готов", job.ID)
-				// OC sends stock changes first, but a busy computer can
-				// lag; do not order again before the crafted items count.
-				if it, _ := m.store.FindItem(key); it.Size <= s.Base {
-					s.NextTry = now.Add(arrivalWait)
-				}
-			default:
-				reason := "заказ пропал"
-				if ok {
-					reason = stateText(job.State)
-					if job.Reason != "" {
-						reason += ": " + job.Reason
-					}
-				}
-				s.Fails++
-				d := retryDelay(s.Fails)
-				s.NextTry = now.Add(d)
-				s.Note = fmt.Sprintf("заказ #%d — %s; повтор через %s", s.JobID, reason, waitText(d))
-			}
-			s.JobID = 0
-			s.Settled = now
-		}
-		if now.Before(s.NextTry) {
-			continue
-		}
-
-		watched, _ := m.store.FindItem(r.Watched())
-		have := watched.Size
-		it, inNet := m.store.FindItem(key)
-		if !r.Due(have, it.Size) {
-			switch {
-			case r.Capped(it.Size):
-				s.Note = "предмета уже не меньше лимита"
-			case r.Drain():
-				s.Note = "ресурс переработан до порога"
-			default:
-				s.Note = "в норме"
-			}
-			continue
-		}
-		if !inNet || !it.Craftable {
-			s.Note = "нет шаблона крафта в ME"
-			continue
-		}
-		// A craft of this item is still running in ME: an order this rule
-		// lost track of (OC reconnected, the server restarted) or one made
-		// by hand. A CPU report older than our last finished order may
-		// still show that order, so only newer reports count.
-		if cpu, at, busy := m.store.CraftingIn(key); busy && !at.Before(s.Settled) {
-			s.Note = fmt.Sprintf("уже крафтится в ME (%s), ждёт", cpu)
-			continue
-		}
-		amount := r.Batch
-		if amount <= 0 {
-			amount = r.Target - have
-		}
-		orders = append(orders, order{key: key, item: it, base: it.Size, amount: amount})
-	}
-	m.rules.mu.Unlock()
-
-	for _, o := range orders {
-		job, err := m.hub.Craft(o.item, o.amount, true)
-		m.rules.mu.Lock()
-		s := m.rules.state[o.key]
-		if s != nil {
-			if err != nil {
-				s.Fails++
-				d := retryDelay(s.Fails)
-				s.NextTry = now.Add(d)
-				s.Note = fmt.Sprintf("не отправлен: %s; повтор через %s", err, waitText(d))
-			} else {
-				s.JobID = job.ID
-				s.Base = o.base
-				s.Ordered = now
-				s.Note = fmt.Sprintf("заказ #%d: отправлен", job.ID)
-			}
-		}
-		m.rules.mu.Unlock()
-		if err == nil {
-			log.Printf("maintain: %s × %d (job #%d)", o.item.Label, o.amount, job.ID)
-		}
-	}
-}
-
-func (m *Maintainer) noteAll(note string) {
-	m.rules.mu.Lock()
-	defer m.rules.mu.Unlock()
-	for key := range m.rules.rules {
-		s := m.rules.state[key]
-		if s == nil {
-			s = &ruleState{}
-			m.rules.state[key] = s
-		}
-		// An order in flight is kept and resolved after reconnecting.
-		s.Note = note
 	}
 }

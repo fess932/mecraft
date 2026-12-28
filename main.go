@@ -94,7 +94,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	go NewMaintainer(store, hub, rules, interval).Run()
+	maintainer := NewMaintainer(store, hub, rules, interval)
+	web.Debug = maintainer.Debug
+	go maintainer.Run()
 
 	go func() {
 		if err := hub.Serve(cfg.OC); err != nil {

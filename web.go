@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -17,6 +18,9 @@ import (
 )
 
 type Web struct {
+	// Debug, when set, explains the decisions about the matching rules.
+	Debug func(text string, now time.Time) []RuleDebug
+
 	store *Store
 	hub   *Hub
 	icons *Icons
@@ -83,6 +87,18 @@ func NewWeb(store *Store, hub *Hub, icons *Icons, rules *Rules, templates fs.FS,
 	return w, nil
 }
 
+// debugRules shows why the rules order or wait, as JSON; ?q= filters by name.
+func (w *Web) debugRules(rw http.ResponseWriter, r *http.Request) {
+	if w.Debug == nil {
+		http.NotFound(rw, r)
+		return
+	}
+	rw.Header().Set("Content-Type", "application/json; charset=utf-8")
+	enc := json.NewEncoder(rw)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(w.Debug(strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q"))), time.Now()))
+}
+
 func (w *Web) Routes(static, icons, oc fs.FS) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", w.index)
@@ -94,6 +110,7 @@ func (w *Web) Routes(static, icons, oc fs.FS) http.Handler {
 	mux.HandleFunc("POST /rules", w.saveRule)
 	mux.HandleFunc("POST /rules/delete", w.deleteRule)
 	mux.HandleFunc("GET /pick", w.pick)
+	mux.HandleFunc("GET /debug/rules", w.debugRules)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", cached(http.FileServerFS(static))))
 	mux.Handle("GET /icons/", http.StripPrefix("/icons/", cached(http.FileServerFS(icons))))
 	mux.Handle("GET /oc/", http.StripPrefix("/oc/", http.FileServerFS(oc)))

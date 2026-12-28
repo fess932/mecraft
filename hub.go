@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -68,7 +69,7 @@ type inMsg struct {
 	Items     []wireItem  `json:"items"`
 	Fluids    []wireFluid `json:"fluids"`
 	CPUs      []wireCPU   `json:"cpus"`
-	Job       int64       `json:"job"`
+	Job       any         `json:"job"` // the token from wireJob, as sent
 	State     string      `json:"state"`
 	Reason    string      `json:"reason"`
 	Message   string      `json:"message"`
@@ -85,6 +86,7 @@ type inMsg struct {
 type Hub struct {
 	store *Store
 	token string
+	run   string // marks the jobs of this server run
 	// Stats, when set, records every change of the network.
 	Stats *Stats
 
@@ -94,7 +96,7 @@ type Hub struct {
 }
 
 func NewHub(store *Store, token string) *Hub {
-	return &Hub{store: store, token: token}
+	return &Hub{store: store, token: token, run: strconv.FormatInt(time.Now().UnixNano(), 36)}
 }
 
 func (h *Hub) Serve(addr string) error {
@@ -209,11 +211,15 @@ func (h *Hub) dispatch(m inMsg) {
 		for _, c := range m.CPUs {
 			cpu := CPU{Name: c.Name, Storage: int64(c.Storage), Coprocessors: int(c.Coprocessors), Busy: c.Busy}
 			if c.Busy && c.Output != nil && c.Output.Name != "" {
-				out := c.Output.item()
+				out := c.Output.cpuItem()
 				cpu.Output, cpu.OutputLabel = out.Key(), out.Label
 			}
 			if c.Busy {
-				for _, it := range convertItems(c.Parts) {
+				for _, p := range c.Parts {
+					if p.Name == "" {
+						continue
+					}
+					it := p.cpuItem()
 					cpu.Parts = append(cpu.Parts, it.Key())
 					cpu.PartLabels = append(cpu.PartLabels, it.Label)
 				}
@@ -227,7 +233,9 @@ func (h *Hub) dispatch(m inMsg) {
 			MemFree: m.MemFree, MemTotal: m.MemTotal,
 		})
 	case "job":
-		h.store.UpdateJob(m.Job, m.State, m.Reason)
+		if id, ok := h.jobID(m.Job); ok {
+			h.store.UpdateJob(id, m.State, m.Reason)
+		}
 	case "log":
 		log.Printf("oc says: %s", m.Message)
 	case "fail":
@@ -237,6 +245,14 @@ func (h *Hub) dispatch(m inMsg) {
 	default:
 		log.Printf("oc: unknown message type %q", m.Type)
 	}
+}
+
+// cpuItem converts a stack from a CPU report. OC lists fluids there the same
+// way as items; only item names have a mod prefix ("gregtech:gt.metaitem.01").
+func (w wireItem) cpuItem() Item {
+	it := w.item()
+	it.Fluid = !strings.Contains(w.Name, ":")
+	return it
 }
 
 func convertItems(in []wireItem) []Item {
@@ -307,6 +323,22 @@ func (h *Hub) send(msg map[string]any) error {
 	return writeLine(c, msg)
 }
 
+// wireJob names a job for OC. Job numbers start over with every server run,
+// while OC goes on reporting the jobs of the run before; the prefix keeps
+// such a report from landing on a new job with the same number.
+func (h *Hub) wireJob(id int64) string { return fmt.Sprintf("%s-%d", h.run, id) }
+
+// jobID is the reverse of wireJob; ok is false for jobs of another run.
+func (h *Hub) jobID(wire any) (id int64, ok bool) {
+	s, _ := wire.(string)
+	n, ok := strings.CutPrefix(s, h.run+"-")
+	if !ok {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(n, 10, 64)
+	return id, err == nil
+}
+
 // Craft queues a crafting request for it on the OC side.
 func (h *Hub) Craft(it Item, amount int64, auto bool) (*Job, error) {
 	if !it.Craftable {
@@ -317,7 +349,7 @@ func (h *Hub) Craft(it Item, amount int64, auto bool) (*Job, error) {
 	}
 	job := h.store.NewJob(it, amount, auto)
 	msg := map[string]any{
-		"type": "craft", "job": job.ID,
+		"type": "craft", "job": h.wireJob(job.ID),
 		"name": it.Name, "damage": it.Damage, "label": it.Label, "amount": amount,
 	}
 	if it.Fluid {

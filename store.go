@@ -91,6 +91,16 @@ type Job struct {
 	Updated time.Time
 }
 
+// Open tells whether ME may still be working on the order.
+func (j Job) Open() bool {
+	return j.State == "sent" || j.State == "computing" || j.State == "running"
+}
+
+// Key is the key of the ordered item.
+func (j Job) Key() string {
+	return Item{Name: j.Name, Damage: j.Damage, Label: j.Label, Fluid: j.Fluid}.Key()
+}
+
 const maxJobs = 500
 
 // Store keeps the latest picture of the ME network reported by OC.
@@ -105,8 +115,11 @@ type Store struct {
 	jobs      []*Job
 	nextJob   int64
 	connected bool
-	client    string
-	lastSync  time.Time
+	// connectedAt is when OC connected last.
+	connectedAt time.Time
+	now         func() time.Time // the clock, replaced in tests
+	client      string
+	lastSync    time.Time
 	// fluidsSynced is set by the first full fluid list.
 	fluidsSynced bool
 	lastSeen     time.Time
@@ -116,6 +129,7 @@ type Store struct {
 
 func NewStore() *Store {
 	return &Store{
+		now:       time.Now,
 		items:     map[string]*Item{},
 		fluids:    map[string]*Fluid{},
 		jobEvents: make(chan struct{}, 1),
@@ -139,13 +153,15 @@ func (s *Store) SetConnected(ok bool, client string) {
 	s.connected = ok
 	s.client = client
 	if ok {
-		s.lastSeen = time.Now()
+		s.lastSeen = s.now()
+		s.connectedAt = s.lastSeen
+		s.cpusAt = time.Time{} // the last report is from before the break
 	}
 }
 
 func (s *Store) Touch() {
 	s.mu.Lock()
-	s.lastSeen = time.Now()
+	s.lastSeen = s.now()
 	s.mu.Unlock()
 }
 
@@ -205,7 +221,7 @@ func (s *Store) EndItems() map[string]int64 {
 		s.items = s.staging
 		s.staging = nil
 	}
-	s.lastSync = time.Now()
+	s.lastSync = s.now()
 	return diff
 }
 
@@ -298,24 +314,24 @@ func (s *Store) ApplyFluidDelta(fluids []Fluid) {
 func (s *Store) SetCPUs(cpus []CPU) {
 	s.mu.Lock()
 	s.cpus = cpus
-	s.cpusAt = time.Now()
+	s.cpusAt = s.now()
 	s.mu.Unlock()
 }
 
-// CraftingIn tells which busy CPU crafts the item, by the last CPU report,
-// and when that report came.
-func (s *Store) CraftingIn(key string) (cpu string, at time.Time, ok bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+// craftingIn tells how many busy CPUs craft the item, by the last CPU
+// report, and the name of the first one. Caller holds mu.
+func (s *Store) craftingIn(key string) (cpu string, n int) {
 	for i, c := range s.cpus {
 		if c.Busy && (c.Output == key || slices.Contains(c.Parts, key)) {
-			if c.Name == "" {
-				return fmt.Sprintf("процессор %d", i), s.cpusAt, true
+			if n++; n > 1 {
+				continue
 			}
-			return c.Name, s.cpusAt, true
+			if cpu = c.Name; cpu == "" {
+				cpu = fmt.Sprintf("процессор %d", i)
+			}
 		}
 	}
-	return "", time.Time{}, false
+	return cpu, n
 }
 
 func (s *Store) SetPower(p Power) {
@@ -328,14 +344,19 @@ func (s *Store) NewJob(it Item, amount int64, auto bool) *Job {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.nextJob++
-	now := time.Now()
+	now := s.now()
 	j := &Job{
 		ID: s.nextJob, Name: it.Name, Damage: it.Damage, Label: it.Label,
 		Amount: amount, State: "sent", Auto: auto, Fluid: it.Fluid, Created: now, Updated: now,
 	}
 	s.jobs = append(s.jobs, j)
-	if len(s.jobs) > maxJobs {
-		s.jobs = s.jobs[len(s.jobs)-maxJobs:]
+	// Forget the oldest finished ones; a long craft must not be pushed out.
+	for i := 0; len(s.jobs) > maxJobs && i < len(s.jobs); {
+		if s.jobs[i].Open() {
+			i++
+		} else {
+			s.jobs = slices.Delete(s.jobs, i, i+1)
+		}
 	}
 	cp := *j
 	return &cp
@@ -359,7 +380,7 @@ func (s *Store) UpdateJob(id int64, state, reason string) {
 		if j.ID == id {
 			j.State = state
 			j.Reason = reason
-			j.Updated = time.Now()
+			j.Updated = s.now()
 			s.jobChanged()
 			return
 		}
@@ -371,11 +392,10 @@ func (s *Store) FailOpenJobs(reason string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, j := range s.jobs {
-		switch j.State {
-		case "sent", "computing", "running":
+		if j.Open() {
 			j.State = "lost"
 			j.Reason = reason
-			j.Updated = time.Now()
+			j.Updated = s.now()
 		}
 	}
 }
@@ -490,6 +510,11 @@ func (s *Store) onlyCraftable(name string, damage int) (Item, bool) {
 func (s *Store) FindItem(key string) (Item, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.findItem(key)
+}
+
+// findItem is FindItem for a caller that holds mu.
+func (s *Store) findItem(key string) (Item, bool) {
 	if name, ok := strings.CutPrefix(key, fluidKeyPrefix); ok {
 		f, ok := s.fluids[name]
 		if !ok {
